@@ -9,6 +9,7 @@ import {
     HelpCircle,
     Layers,
     RotateCcw,
+    Scan,
     Sparkles,
     Volume2,
     VolumeX,
@@ -58,9 +59,11 @@ export const HumanBodyPage: React.FC = () => {
         [activeLevel, activeLessonId]
     );
 
-    // Layer viewing state: single-layer isolation by default, or multi-layer stack mode
-    const [layerMode, setLayerMode] = useState<'single' | 'stack'>('single');
+    // Layer viewing state: single-layer isolation by default, multi-layer stack, or smooth depth peel slider
+    const [layerMode, setLayerMode] = useState<'single' | 'stack' | 'peel'>('single');
     const [visibleLayers, setVisibleLayers] = useState<LayerId[]>(['skin']);
+    const [peelDepth, setPeelDepth] = useState<number>(0); // 0=skin .. 5=bones
+    const [xrayTargetLayer, setXrayTargetLayer] = useState<LayerId | null>(null);
     const [showGhostOutline, setShowGhostOutline] = useState<boolean>(false);
     const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
 
@@ -136,6 +139,7 @@ export const HumanBodyPage: React.FC = () => {
     const startTest = () => {
         resetQuizState();
         setMode('test');
+        setXrayTargetLayer(null);
         const firstQ = activeLesson.quiz[0];
         if (firstQ.type !== 'layer-select') {
             setLayerMode('single');
@@ -149,13 +153,26 @@ export const HumanBodyPage: React.FC = () => {
     };
 
     const handleLayerClick = (layerId: LayerId) => {
+        if (layerMode === 'peel') {
+            const idx = ANATOMY_LAYERS.findIndex((l) => l.id === layerId);
+            if (idx >= 0) setPeelDepth(idx);
+            return;
+        }
         if (layerMode === 'single') {
             setVisibleLayers([layerId]);
-            // When switching to a layer in Level 2, select its overview part if applicable
+            // When switching to a layer in Level 2, select its overview or first interactive part
             if (activeLevelId === 'level-2') {
-                const layerPartId = `layer-${layerId}`;
-                if (BODY_PARTS[layerPartId]) {
-                    setSelectedPartId(layerPartId);
+                const defaultPartForLayer: Record<LayerId, string> = {
+                    skin: 'layer-skin',
+                    muscle: 'muscle-pectorals',
+                    nerves: 'nerve-brain',
+                    lymph: 'lymph-thymus',
+                    blood: 'blood-heart',
+                    bones: 'layer-bones',
+                };
+                const nextPart = defaultPartForLayer[layerId];
+                if (BODY_PARTS[nextPart]) {
+                    setSelectedPartId(nextPart);
                 }
             }
             if (mode === 'learn') {
@@ -172,17 +189,48 @@ export const HumanBodyPage: React.FC = () => {
         }
     };
 
-    const toggleLayerMode = (nextMode: 'single' | 'stack') => {
+    const toggleLayerMode = (nextMode: 'single' | 'stack' | 'peel') => {
         setLayerMode(nextMode);
         if (nextMode === 'single') {
-            // Keep the top-most currently visible layer, or lesson default
             const ordered = ANATOMY_LAYERS.map((l) => l.id).find((id) => visibleLayers.includes(id));
             setVisibleLayers([ordered ?? activeLesson.defaultLayer]);
-        } else {
-            // Stack starts from current visible + bones underneath for context
+        } else if (nextMode === 'stack') {
             setVisibleLayers((prev) => (prev.length > 1 ? prev : [prev[0] ?? 'skin', 'bones']));
+        } else {
+            const currentTop = ANATOMY_LAYERS.findIndex((l) => visibleLayers.includes(l.id));
+            setPeelDepth(currentTop >= 0 ? currentTop : 0);
         }
     };
+
+    // Compute visible layers & smooth opacities when in 'peel' depth slider mode
+    const { computedVisibleLayers, computedOpacities } = useMemo(() => {
+        if (layerMode !== 'peel') {
+            return {
+                computedVisibleLayers: visibleLayers,
+                computedOpacities: undefined as Partial<Record<LayerId, number>> | undefined,
+            };
+        }
+        const lowerIdx = Math.floor(peelDepth);
+        const upperIdx = Math.min(ANATOMY_LAYERS.length - 1, Math.ceil(peelDepth));
+        const frac = peelDepth - lowerIdx;
+        const lowerLayer = ANATOMY_LAYERS[lowerIdx].id;
+        const upperLayer = ANATOMY_LAYERS[upperIdx].id;
+
+        if (lowerIdx === upperIdx) {
+            return {
+                computedVisibleLayers: [lowerLayer],
+                computedOpacities: { [lowerLayer]: 1 } as Partial<Record<LayerId, number>>,
+            };
+        }
+
+        return {
+            computedVisibleLayers: [lowerLayer, upperLayer],
+            computedOpacities: {
+                [lowerLayer]: Number((1 - frac).toFixed(2)),
+                [upperLayer]: Number(Math.max(0.15, frac).toFixed(2)),
+            } as Partial<Record<LayerId, number>>,
+        };
+    }, [layerMode, peelDepth, visibleLayers]);
 
     const markPartExplored = (partId: string) => {
         setProgress((prev) => {
@@ -482,10 +530,10 @@ export const HumanBodyPage: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                         <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
                             <Layers size={15} className="text-indigo-500" />
-                            <span>Body Layers (Same Image):</span>
+                            <span>Interactive Body Layers:</span>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                             <button
                                 onClick={() => toggleLayerMode('single')}
                                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
@@ -498,16 +546,44 @@ export const HumanBodyPage: React.FC = () => {
                                 Only 1 Layer
                             </button>
                             <button
+                                onClick={() => toggleLayerMode('peel')}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                    layerMode === 'peel'
+                                        ? 'bg-amber-600 text-white border-amber-700'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                }`}
+                                title="Drag slider to peel layers outside-in"
+                            >
+                                Peel Slider
+                            </button>
+                            <button
                                 onClick={() => toggleLayerMode('stack')}
                                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
                                     layerMode === 'stack'
                                         ? 'bg-indigo-600 text-white border-indigo-700'
                                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                                 }`}
-                                title="Peel or combine multiple layers"
+                                title="Combine multiple layers"
                             >
-                                Peel / Stack
+                                Combine
                             </button>
+                            {mode === 'learn' && (
+                                <button
+                                    onClick={() =>
+                                        setXrayTargetLayer((prev) =>
+                                            prev ? null : visibleLayers[0] === 'bones' ? 'blood' : 'bones'
+                                        )
+                                    }
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors flex items-center gap-1 ${
+                                        xrayTargetLayer
+                                            ? 'bg-sky-600 text-white border-sky-700 shadow-sm'
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                    }`}
+                                    title="Move pointer over body to peek inside with X-Ray lens"
+                                >
+                                    <Scan size={12} /> X-Ray Lens
+                                </button>
+                            )}
                             <button
                                 onClick={() => setShowGhostOutline((g) => !g)}
                                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors flex items-center gap-1 ${
@@ -525,7 +601,7 @@ export const HumanBodyPage: React.FC = () => {
                     {/* All 6 Anatomical Layer Pills */}
                     <div className="flex flex-wrap gap-1.5 py-2.5">
                         {ANATOMY_LAYERS.map((layer) => {
-                            const isVisible = visibleLayers.includes(layer.id);
+                            const isVisible = computedVisibleLayers.includes(layer.id);
                             return (
                                 <button
                                     key={layer.id}
@@ -546,6 +622,56 @@ export const HumanBodyPage: React.FC = () => {
                         })}
                     </div>
 
+                    {/* Interactive Depth Peel Slider */}
+                    {layerMode === 'peel' && (
+                        <div className="mb-2 px-3 py-2.5 rounded-xl bg-amber-50/80 border border-amber-200 space-y-1.5">
+                            <div className="flex items-center justify-between text-xs font-bold text-amber-900">
+                                <span>Depth Peel Slider (Outside → Inside)</span>
+                                <span>
+                                    {ANATOMY_LAYERS[Math.round(peelDepth)]?.name} (Layer {Math.round(peelDepth) + 1}/6)
+                                </span>
+                            </div>
+                            <input
+                                type="range"
+                                min={0}
+                                max={5}
+                                step={0.05}
+                                value={peelDepth}
+                                onChange={(e) => setPeelDepth(parseFloat(e.target.value))}
+                                className="w-full accent-amber-600 cursor-pointer"
+                            />
+                            <div className="flex justify-between text-[10px] font-semibold text-amber-800/80">
+                                {ANATOMY_LAYERS.map((l) => (
+                                    <span key={l.id}>{l.name.split(' ')[0]}</span>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* X-Ray Lens Target Picker */}
+                    {xrayTargetLayer && mode === 'learn' && (
+                        <div className="mb-2 px-3 py-2 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-sky-300 flex items-center gap-1.5">
+                                <Scan size={14} /> Move over body to X-Ray:
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                                {ANATOMY_LAYERS.filter((l) => l.id !== 'skin').map((l) => (
+                                    <button
+                                        key={`xray-${l.id}`}
+                                        onClick={() => setXrayTargetLayer(l.id)}
+                                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold transition-colors ${
+                                            xrayTargetLayer === l.id
+                                                ? 'bg-sky-500 text-white'
+                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                        }`}
+                                    >
+                                        {l.name.split(' ')[0]}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
                     {/* Active Layer Status Strip */}
                     <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 mb-2">
                         <span>
@@ -553,11 +679,18 @@ export const HumanBodyPage: React.FC = () => {
                                 <>
                                     Showing <strong className="text-slate-900">ONLY {activeSingleLayerMeta.name}</strong> ({activeSingleLayerMeta.systemName})
                                 </>
+                            ) : layerMode === 'peel' ? (
+                                <>
+                                    Peeling depth:{' '}
+                                    <strong className="text-slate-900">
+                                        {computedVisibleLayers.map((id) => LAYER_BY_ID[id].name).join(' → ')}
+                                    </strong>
+                                </>
                             ) : (
                                 <>
-                                    Stacked layers:{' '}
+                                    Combined layers:{' '}
                                     <strong className="text-slate-900">
-                                        {visibleLayers.map((id) => LAYER_BY_ID[id].name).join(' + ')}
+                                        {computedVisibleLayers.map((id) => LAYER_BY_ID[id].name).join(' + ')}
                                     </strong>
                                 </>
                             )}
@@ -572,7 +705,8 @@ export const HumanBodyPage: React.FC = () => {
                     {/* SVG Anatomical Canvas */}
                     <div className="relative flex-1 flex items-center justify-center bg-gradient-to-b from-slate-50 to-slate-100/70 rounded-2xl border border-slate-200/70 overflow-hidden p-2 min-h-[380px]">
                         <HumanBodySvg
-                            visibleLayers={visibleLayers}
+                            visibleLayers={computedVisibleLayers}
+                            layerOpacities={computedOpacities}
                             selectedPartId={mode === 'learn' ? selectedPartId : null}
                             highlightedPartIds={
                                 mode === 'learn'
@@ -585,11 +719,12 @@ export const HumanBodyPage: React.FC = () => {
                             wrongFlashPartId={wrongFlashPartId}
                             onSelectPart={handleSelectPartOnDiagram}
                             showGhostOutline={showGhostOutline}
+                            xrayTargetLayer={mode === 'learn' ? xrayTargetLayer : null}
                             className="h-full max-h-[540px] w-auto"
                         />
 
                         {/* Legend for Blood Layer when visible */}
-                        {visibleLayers.includes('blood') && (
+                        {computedVisibleLayers.includes('blood') && (
                             <div className="absolute bottom-3 left-3 bg-white/90 backdrop-blur-sm border border-slate-200 rounded-xl px-2.5 py-1.5 text-[11px] flex items-center gap-3 shadow-sm">
                                 <span className="flex items-center gap-1 font-semibold text-red-700">
                                     <span className="w-2.5 h-2.5 rounded-full bg-red-600" /> Arteries (O₂ Out)
